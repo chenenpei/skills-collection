@@ -16,6 +16,53 @@ import {
   DEFAULT_OUTPUT_DIR,
 } from "./shared/runtime.js";
 
+function extractCandidatePrice(company: {
+  companyId: string;
+  basis: string;
+  currency: string;
+  asOf: string;
+  quoteDate?: string;
+  facts: Array<{
+    field: string;
+    entity: string;
+    basis: string;
+    unit: string;
+    state: string;
+    value?: unknown;
+    publishedAt: string;
+    period: { end: string };
+    evidence: unknown[];
+  }>;
+}): number | undefined {
+  const asOfMs = Date.parse(company.asOf);
+  const eligible = company.facts.filter(
+    (f) =>
+      f.field === "price" &&
+      f.entity === company.companyId &&
+      f.basis === company.basis &&
+      f.unit === `${company.currency}/share` &&
+      f.state !== "missing" &&
+      (!Number.isFinite(asOfMs) || Date.parse(f.publishedAt) <= asOfMs),
+  );
+  const targetDate =
+    company.quoteDate ??
+    eligible
+      .map((f) => f.period.end)
+      .sort()
+      .at(-1);
+  const dayFacts = targetDate ? eligible.filter((f) => f.period.end === targetDate) : [];
+  if (!dayFacts.length) return undefined;
+  const isValid = (f: (typeof dayFacts)[number]) =>
+    f.state === "observed" &&
+    f.evidence.length > 0 &&
+    typeof f.value === "number" &&
+    Number.isFinite(f.value) &&
+    f.value > 0;
+  if (!dayFacts.every(isValid)) return undefined;
+  const values = new Set(dayFacts.map((f) => f.value as number));
+  return values.size === 1 ? [...values][0] : undefined;
+}
+
 // 参数校验与命令调度。
 
 const defaultCnUniverseBudget = { maxRequests: 600, maxMs: 30 * 60_000, requestMs: 10_000 };
@@ -252,7 +299,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .option("--markets <markets>", "Market scope: CN (default), US, or CN,US")
     .option("--quarter <quarter>", "Reporting quarter, e.g. 2026-Q2")
     .option("--output <dir>", "Output root directory")
-    .option("--spec <dir>", "Path to screening policy directory")
+    .option("--spec <dir>", "Path to screening policy directory (default: src/policy)")
     .option(
       "--adapter <kind>",
       "Legacy US adapter only: fixture (default) or live; CN uses bounded live collection or --input offline re-evaluation",
@@ -324,8 +371,8 @@ export async function runCli(argv: string[]): Promise<void> {
         );
       if (mixed && !opts.quarter)
         throw new Error("CN,US runs require --quarter for the retained US legacy output.");
-      if (hasUs && (!opts.quarter || !opts.output || !opts.spec))
-        throw new Error("Legacy US run requires --quarter, --output and --spec");
+      if (hasUs && (!opts.quarter || !opts.output))
+        throw new Error("Legacy US run requires --quarter and --output");
       if (hasCn && opts.policy !== "template-screening") {
         await validateCnRunOptions(opts, hasUs);
         const automaticIdentity = !opts.input && !opts.collectFrom;
@@ -348,15 +395,15 @@ export async function runCli(argv: string[]): Promise<void> {
           opts.evaluateAll)
       )
         throw new Error("Evidence collection/validation options require CN screening");
-      if (!opts.quarter || !opts.output || !opts.spec)
-        throw new Error("Legacy US run requires --quarter, --output and --spec");
+      if (!opts.quarter || !opts.output)
+        throw new Error("Legacy US run requires --quarter and --output");
       const { runCommand } = await import("./us/screening.js");
       await runCommand({
         ...opts,
         markets: "US",
         quarter: opts.quarter,
         output: opts.output,
-        spec: opts.spec,
+        spec: opts.spec ?? DEFAULT_POLICY_DIR,
         adapter: opts.adapter as "fixture" | "live" | undefined,
         enrichConcurrency: Number.parseInt(opts.enrichConcurrency, 10),
         skipCache: Boolean(opts.skipCache),
@@ -378,56 +425,136 @@ export async function runCli(argv: string[]): Promise<void> {
     .argument("<runDir>", "Saved CN evidence run")
     .option("--financial-leads", "Show the complete financial-discount qualification set")
     .option("--backups", "Show the complete independent backup qualification set")
+    .option("--displayed", "Show only candidates within the display limit", false)
+    .option(
+      "--compact",
+      "Omit verbose factIds and financialDiscount conditions for compact reporting",
+      false,
+    )
     .description("View complete qualifications and main/backup display decisions without fetching")
-    .action(async (runDir: string, opts: { financialLeads?: boolean; backups?: boolean }) => {
-      const { openEvidenceRun } = await import("./cn/run-archive.js");
-      const run = await openEvidenceRun(runDir);
-      if (opts.financialLeads && opts.backups) throw new Error("Choose --backups or --financial-leads");
-      const ids = opts.backups
-        ? (run.summary.backupCandidates ?? run.summary.candidateQueue?.filter(r => r.tier === 3 && r.reason !== "duplicate_company").map(r => r.id) ?? [])
-        : opts.financialLeads
-        ? (run.summary.strategies?.financial_discount?.qualified ?? [])
-        : (run.summary.candidateQueue?.map((r) => r.id) ?? run.summary.researchCandidates);
-      const wanted = new Set(ids);
-      const rows = [];
-      for await (const { result } of run.records()) {
-        const id = `${result.market}:${result.ticker}`;
-        if (wanted.has(id))
+    .action(
+      async (
+        runDir: string,
+        opts: {
+          financialLeads?: boolean;
+          backups?: boolean;
+          displayed?: boolean;
+          compact?: boolean;
+        },
+      ) => {
+        const { openEvidenceRun } = await import("./cn/run-archive.js");
+        const run = await openEvidenceRun(runDir);
+        if (opts.financialLeads && opts.backups)
+          throw new Error("Choose --backups or --financial-leads");
+        const baseIds = opts.backups
+          ? (run.summary.backupCandidates ??
+            run.summary.candidateQueue
+              ?.filter((r) => r.tier === 3 && r.reason !== "duplicate_company")
+              .map((r) => r.id) ??
+            [])
+          : opts.financialLeads
+            ? (run.summary.strategies?.financial_discount?.qualified ?? [])
+            : (run.summary.candidateQueue?.map((r) => r.id) ??
+              run.summary.researchCandidates ??
+              run.summary.opportunities ??
+              []);
+        const ids = opts.displayed
+          ? opts.backups
+            ? (run.summary.backupDisplayed ??
+              run.summary.candidateQueue
+                ?.filter((r) => r.tier === 3 && r.displayed)
+                .map((r) => r.id) ??
+              [])
+            : opts.financialLeads
+              ? (run.summary.strategies?.financial_discount?.displayed ?? [])
+              : (run.summary.displayed ??
+                run.summary.candidateQueue?.filter((r) => r.displayed).map((r) => r.id) ??
+                run.summary.researchDisplayed ??
+                [])
+          : baseIds;
+        const wanted = new Set(ids);
+        const queueById = new Map((run.summary.candidateQueue ?? []).map((r) => [r.id, r]));
+        const rows = [];
+        for await (const { company, result } of run.records()) {
+          const id = `${result.market}:${result.ticker}`;
+          if (!wanted.has(id)) continue;
+          const rawSelection = queueById.get(id);
+          const selection = rawSelection
+            ? (({ ranking: _dup, ...rest }) => rest)(rawSelection)
+            : undefined;
+          const price = extractCandidatePrice(company);
+          const pbCond = result.strategies?.financial_discount?.conditions.find(
+            (c) => c.id === "FD.pb",
+          );
+          const pb =
+            typeof pbCond?.value === "number" && Number.isFinite(pbCond.value)
+              ? pbCond.value
+              : undefined;
+          const method =
+            result.method.state === "applies"
+              ? (result.method.value ?? "unresolved")
+              : "unresolved";
+          const recentFinancials = result.recentFinancials
+            ? opts.compact
+              ? {
+                  ...result.recentFinancials,
+                  metrics: result.recentFinancials.metrics.map(({ factIds: _ids, ...m }) => m),
+                }
+              : result.recentFinancials
+            : undefined;
           rows.push({
             id,
             companyName: result.companyName,
+            method,
+            ...(price !== undefined ? { price } : {}),
+            ...(company.quoteDate ? { quoteDate: company.quoteDate } : {}),
+            ...(pb !== undefined ? { pb } : {}),
             ranking: result.researchRanking,
-            selection: run.summary.candidateQueue?.find((r) => r.id === id),
+            selection,
             // Surface archived changes without interpreting missing data as stability.
-            ...(result.recentFinancials ? { recentFinancials: result.recentFinancials } : {}),
+            ...(recentFinancials ? { recentFinancials } : {}),
             discountSignals: Object.values(result.strategies ?? {})
-              .filter(s => ["ncav", "financial_discount", "earnings_repair"].includes(s.id) && s.state === "pass")
-              .map(s => ({ strategy: s.id, ...s.signal })),
+              .filter(
+                (s) =>
+                  ["ncav", "financial_discount", "earnings_repair"].includes(s.id) &&
+                  s.state === "pass",
+              )
+              .map((s) => ({ strategy: s.id, ...s.signal })),
             qualifications: Object.values(result.strategies ?? {})
               .filter((s) => s.state === "pass")
               .map((s) => s.id),
             ...(opts.financialLeads
-              ? { financialDiscount: result.strategies?.financial_discount }
+              ? {
+                  financialDiscount: opts.compact
+                    ? {
+                        state: result.strategies?.financial_discount?.state,
+                        applicability: result.strategies?.financial_discount?.applicability,
+                        signal: result.strategies?.financial_discount?.signal,
+                        ...(pb !== undefined ? { pb } : {}),
+                      }
+                    : result.strategies?.financial_discount,
+                }
               : {}),
           });
-      }
-      const order = new Map(ids.map((id, i) => [id, i]));
-      rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-      console.log(
-        JSON.stringify(
-          { runId: run.manifest.runId, count: rows.length, candidates: rows },
-          null,
-          2,
-        ),
-      );
-    });
+        }
+        const order = new Map(ids.map((id, i) => [id, i]));
+        rows.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+        console.log(
+          JSON.stringify(
+            { runId: run.manifest.runId, count: rows.length, candidates: rows },
+            null,
+            2,
+          ),
+        );
+      },
+    );
 
   program
     .command("explain")
     .argument("<ticker>", "Ticker symbol")
     .option("--market <market>", "CN or US", "CN")
     .option("--fixture <path>", "Legacy JSON file with SecurityRecord(s)")
-    .option("--spec <dir>", "Path to screening policy directory")
+    .option("--spec <dir>", "Path to screening policy directory (default: src/policy)")
     .option("--from-run <dir>", "Saved evidence run directory")
     .description("Explain routing and funnel evaluation for one security")
     .action(
@@ -441,8 +568,10 @@ export async function runCli(argv: string[]): Promise<void> {
           const run = await openEvidenceRun(opts.fromRun);
           let selected: Awaited<ReturnType<ReturnType<typeof run.records>["next"]>>["value"];
           for await (const record of run.records())
-            if (record.company.ticker === ticker && record.company.market === opts.market)
+            if (record.company.ticker === ticker && record.company.market === opts.market) {
               selected = record;
+              break;
+            }
           if (!selected) throw new Error(`Ticker not in saved run: ${opts.market}:${ticker}`);
           const { result, company } = selected;
           const facts = [...company.facts, ...(result.derivedFacts ?? [])];
@@ -466,6 +595,45 @@ export async function runCli(argv: string[]): Promise<void> {
               yield { company, result };
             },
           });
+          const companyDiagnostics = explainCompanyCollectionDiagnostics(diagnostics, ticker);
+          const referencedSourceIds = new Set<string>();
+          if (company.identity?.sourceId) referencedSourceIds.add(company.identity.sourceId);
+          for (const fact of facts)
+            for (const ev of fact.evidence) referencedSourceIds.add(ev.sourceId);
+          for (const item of companyDiagnostics.items) {
+            if ("sourceId" in item && item.sourceId) referencedSourceIds.add(item.sourceId);
+            if ("source" in item && item.source?.id) referencedSourceIds.add(item.source.id);
+            if ("verifiedFields" in item)
+              for (const vf of item.verifiedFields) referencedSourceIds.add(vf.sourceId);
+          }
+          const sourceById = new Map(run.input.sources.map((s) => [s.id, s]));
+          const pendingIds = [...referencedSourceIds];
+          const addRef = (refId: string | undefined) => {
+            if (refId && !referencedSourceIds.has(refId)) {
+              referencedSourceIds.add(refId);
+              pendingIds.push(refId);
+            }
+          };
+          while (pendingIds.length > 0) {
+            const src = sourceById.get(pendingIds.pop()!);
+            if (!src) continue;
+            if (src.disclosure) {
+              addRef(src.disclosure.sourceId);
+              addRef(src.disclosure.issuer?.sourceId);
+            }
+            if (src.mapping === "reviewed-scope-v1") {
+              try {
+                const reviewed = JSON.parse(
+                  await fs.readFile(path.resolve(opts.fromRun, src.path), "utf8"),
+                ) as { assertions?: Array<{ evidence?: Array<{ sourceId?: string }> }> };
+                for (const assertion of reviewed.assertions ?? [])
+                  for (const ev of assertion.evidence ?? []) addRef(ev.sourceId);
+              } catch {
+                // Keep verified archive source reference even if optional review payload is unreadable.
+              }
+            }
+          }
+          const sources = run.input.sources.filter((s) => referencedSourceIds.has(s.id));
           console.log(
             JSON.stringify(
               {
@@ -475,8 +643,8 @@ export async function runCli(argv: string[]): Promise<void> {
                 ),
                 result,
                 facts,
-                sources: run.input.sources,
-                collectionDiagnostics: explainCompanyCollectionDiagnostics(diagnostics, ticker),
+                sources,
+                collectionDiagnostics: companyDiagnostics,
               },
               null,
               2,
@@ -484,14 +652,14 @@ export async function runCli(argv: string[]): Promise<void> {
           );
           return;
         }
-        if (!opts.fixture || !opts.spec)
-          throw new Error("Legacy explain requires --fixture and --spec; or use --from-run");
+        if (!opts.fixture)
+          throw new Error("Legacy explain requires --fixture; or use --from-run");
         const { explainCommand } = await import("./us/screening.js");
         await explainCommand({
           ticker,
           market: parseMarket(opts.market),
           fixture: opts.fixture,
-          spec: opts.spec,
+          spec: opts.spec ?? DEFAULT_POLICY_DIR,
         });
       },
     );
@@ -502,7 +670,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .requiredOption("--from <path>", "Path to audit-summary.yaml")
     .requiredOption("--output <path>", "Path to landmines.yaml output file")
     .option("--quarter <quarter>", "Reporting quarter metadata, e.g. 2026-Q2")
-    .option("--spec <dir>", "Path to screening policy directory")
+    .option("--spec <dir>", "Path to screening policy directory (default: src/policy)")
     .action(async (opts: { from: string; output: string; quarter?: string; spec?: string }) => {
       await landmineCommand({
         specDir: opts.spec,
@@ -515,6 +683,11 @@ export async function runCli(argv: string[]): Promise<void> {
   program
     .command("filter-breakdown")
     .option("--from-run <dir>", "Saved evidence run directory")
+    .option(
+      "--summary",
+      "Omit per-company issue/missingCondition rows in CN --from-run output",
+      false,
+    )
     .description("Industry-grouped filter statistics from funnel output")
     .option(
       "--from-output <dir>",
@@ -544,6 +717,7 @@ export async function runCli(argv: string[]): Promise<void> {
       async (opts: {
         fromOutput?: string;
         fromRun?: string;
+        summary: boolean;
         output?: string;
         quarter?: string;
         markets?: string;
@@ -565,13 +739,34 @@ export async function runCli(argv: string[]): Promise<void> {
         if (opts.fromRun) {
           const { openEvidenceRun, diagnoseEvidenceRun } = await import("./cn/run-archive.js");
           const run = await openEvidenceRun(opts.fromRun);
-          console.log(
-            JSON.stringify(
-              { ...run.summary, diagnostics: await diagnoseEvidenceRun(run) },
-              null,
-              2,
-            ),
+          const diagnostics = await diagnoseEvidenceRun(run);
+          const outputDiagnostics = opts.summary
+            ? {
+                ...diagnostics,
+                collection: {
+                  ...diagnostics.collection,
+                  issues: {
+                    itemCount: diagnostics.collection.issues.items.length,
+                    missingConditionCount: Object.keys(
+                      diagnostics.collection.issues.missingConditions,
+                    ).length,
+                    byEndpointAndReason: diagnostics.collection.issues.byEndpointAndReason,
+                  },
+                },
+              }
+            : diagnostics;
+          const payload = JSON.stringify(
+            { ...run.summary, diagnostics: outputDiagnostics },
+            null,
+            2,
           );
+          if (opts.report) {
+            const reportPath = path.resolve(opts.report);
+            await fs.mkdir(path.dirname(reportPath), { recursive: true });
+            await fs.writeFile(reportPath, payload + "\n", "utf8");
+          } else {
+            console.log(payload);
+          }
           return;
         }
         const { filterBreakdownCommand } = await import("./us/reports.js");
@@ -628,39 +823,100 @@ export interface LandmineCommandOptions {
   quarter?: string;
 }
 
+interface LandmineFormulaPolicy {
+  slug?: string;
+  discount_factor?: number;
+  spot_discount_factor?: number;
+}
+
+function parseDiscountFactor(value: unknown, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1)
+    throw new Error(`Invalid landmine policy ${name}: must be a number in (0, 1]`);
+  return value;
+}
+
 export async function landmineCommand(opts: LandmineCommandOptions): Promise<void> {
   const [{ loadLandminePricing }, { parse: parseYaml, stringify: stringifyYaml }] =
     await Promise.all([import("./policy/loader.js"), import("yaml")]);
   const specDir = path.resolve(opts.specDir ?? DEFAULT_POLICY_DIR);
   const landminePricing = await loadLandminePricing(specDir);
   const formulas =
-    (landminePricing as { formulas?: Record<string, { slug?: string }> }).formulas ?? {};
-  const raw = parseYaml(await fs.readFile(path.resolve(opts.from), "utf8")) as {
-    shortlist_for_landmine?: ShortlistItem[];
+    (landminePricing as { formulas?: Record<string, LandmineFormulaPolicy> }).formulas ?? {};
+  const qualityDiscount = parseDiscountFactor(
+    formulas.quality_track?.discount_factor,
+    0.7,
+    "quality_track.discount_factor",
+  );
+  const mispricingDiscount = parseDiscountFactor(
+    formulas.mispricing_track?.discount_factor,
+    qualityDiscount,
+    "mispricing_track.discount_factor",
+  );
+  const mispricingSpotDiscount = parseDiscountFactor(
+    formulas.mispricing_track?.spot_discount_factor,
+    0.85,
+    "mispricing_track.spot_discount_factor",
+  );
+  const parsedInput = parseYaml(await fs.readFile(path.resolve(opts.from), "utf8"));
+  if (!parsedInput || typeof parsedInput !== "object" || Array.isArray(parsedInput))
+    throw new Error("landmine input must be a YAML mapping");
+  const raw = parsedInput as {
+    shortlist_for_landmine?: unknown;
     quarter?: string;
   };
+  if (raw.shortlist_for_landmine !== undefined && !Array.isArray(raw.shortlist_for_landmine))
+    throw new Error("landmine input shortlist_for_landmine must be a list");
 
-  const landmines = (raw.shortlist_for_landmine ?? []).map((item) => {
+  const landmines = ((raw.shortlist_for_landmine ?? []) as ShortlistItem[]).map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item))
+      throw new Error(`landmine item[${index}]: must be a mapping`);
+    if (typeof item.ticker !== "string" || !item.ticker.trim())
+      throw new Error(`landmine item[${index}]: ticker must be a non-empty string`);
+    if (item.market !== "CN" && item.market !== "US")
+      throw new Error(`landmine item ${item.ticker}: market must be CN or US`);
     const track = item.passed_track ?? "quality";
-    const bull = item.fair_value_bull_mean ?? 0;
-    const spot = item.current_price ?? bull;
-    const formulaSlug =
+    if (track !== "quality" && track !== "mispricing")
+      throw new Error(`landmine item ${item.ticker}: unsupported passed_track "${String(track)}"`);
+    if (
+      typeof item.fair_value_bull_mean !== "number" ||
+      !Number.isFinite(item.fair_value_bull_mean) ||
+      item.fair_value_bull_mean <= 0
+    )
+      throw new Error(
+        `landmine item ${item.ticker}: fair_value_bull_mean must be a positive number`,
+      );
+    const bull = item.fair_value_bull_mean;
+    if (
+      item.current_price !== undefined &&
+      (typeof item.current_price !== "number" ||
+        !Number.isFinite(item.current_price) ||
+        item.current_price <= 0)
+    )
+      throw new Error(`landmine item ${item.ticker}: current_price must be a positive number`);
+    if (track === "mispricing" && item.current_price === undefined)
+      throw new Error(`landmine item ${item.ticker}: mispricing track requires current_price`);
+    const defaultSlug =
       track === "mispricing"
         ? "landmine_mispricing_min_discount"
         : "landmine_quality_bull_mean_70pct";
-    const price = track === "mispricing" ? Math.min(spot * 0.85, bull * 0.7) : bull * 0.7;
+    const basis =
+      formulas[track === "quality" ? "quality_track" : "mispricing_track"]?.slug ?? defaultSlug;
+    const price =
+      track === "mispricing"
+        ? Math.min(item.current_price! * mispricingSpotDiscount, bull * mispricingDiscount)
+        : bull * qualityDiscount;
 
     return {
       ticker: item.ticker,
       market: item.market,
       landmine_price: price,
       currency: item.currency ?? (item.market === "CN" ? "CNY" : "USD"),
-      basis:
-        formulas[track === "quality" ? "quality_track" : "mispricing_track"]?.slug ?? formulaSlug,
+      basis,
       passed_track: track,
       fair_value_reference: bull,
-      current_price: spot,
-      formula_slug: formulaSlug,
+      ...(item.current_price !== undefined ? { current_price: item.current_price } : {}),
+      formula_slug: basis,
     };
   });
 
