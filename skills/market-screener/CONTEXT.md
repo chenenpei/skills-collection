@@ -1,6 +1,6 @@
 # Market Screener Context
 
-定量筛选领域词汇。规则和运行方式见 README；本文只解释术语。
+定量筛选领域词汇。Agent 执行与汇报口径见 [SKILL.md](SKILL.md) 及 `references/`，可执行参数以 `cli/src/policy/` 为准，完整使用与维护说明见 [README.md](README.md)；本文只解释术语。
 
 ## 筛选与资格
 
@@ -50,8 +50,6 @@
 
 **NCAV Strategy（净流动资产折价策略）**：比较普通股可归属净流动资产与股票价值的资产折价思路，区别于盈利收益率和 PE×PB。slug: `ncav_strategy`
 
-**Audit Hint（审计提示）**：供独立定性研究复核的问题和上下文，不是研究必须执行的工作指令。slug: `audit_hint`
-
 **Landmine Price（限价观察价）**：根据已有审计输入和指定公式计算的观察价格，不是市场筛选资格。slug: `landmine_price`
 
 ## 模板筛选
@@ -69,3 +67,5 @@
 **Deferred Candidate（延后候选）**：已通过模板但因展示容量而延后的公司，区别于缺数据的太难公司。slug: `deferred_candidate`
 
 **Metric Snapshot（指标快照）**：模板结果当时使用的指标记录，供复核而非永久真实标签。slug: `metric_snapshot`
+
+**Audit Hint（审计提示）**：供独立定性研究复核的问题和上下文，不是研究必须执行的工作指令。slug: `audit_hint`

@@ -444,7 +444,7 @@ it('does not let an undisplayed qualified company borrow a backup seat through a
   expect(out.candidateQueue.find(r=>r.id==='CN:OTHER_SHARE')?.reason).toBe('duplicate_company');
 });
 
-it('mixes book and earnings repair by yield while keeping NCAV first and main overflow out', () => {
+it('orders backups by evidence completeness (NCAV, seven-year earnings repair, then financial discount) while keeping main overflow out', () => {
  const a=createEvaluationAccumulator(1,'all',3);
  const cheap=ranked('CHEAP',3), profitable=ranked('PROFIT',3), repair=ranked('REPAIR',3), asset=ranked('ASSET',3);
  cheap.strategies!.financial_discount!.conditions[0].value=.2;
@@ -454,8 +454,8 @@ it('mixes book and earnings repair by yield while keeping NCAV first and main ov
  repair.strategies={earnings_repair:{id:'earnings_repair',applicability:'pass',state:'pass',conditions:[],signal:{name:'seven_year_discounted_earnings_yield',unit:'ratio',direction:'higher_is_better',value:.1}}};
  asset.strategies={ncav:{id:'ncav',applicability:'pass',state:'pass',conditions:[],signal:{name:'ncav_to_market_cap',unit:'ratio',direction:'higher_is_better',value:2}}};
  for(const r of [cheap,repair,profitable,asset])a.accept(r);
- const s=a.finish();expect(s.backupCandidates).toEqual(['CN:ASSET','CN:PROFIT','CN:REPAIR','CN:CHEAP']);
- expect(s.backupDisplayed).toEqual(['CN:ASSET','CN:PROFIT','CN:REPAIR']);
+ const s=a.finish();expect(s.backupCandidates).toEqual(['CN:ASSET','CN:REPAIR','CN:PROFIT','CN:CHEAP']);
+ expect(s.backupDisplayed).toEqual(['CN:ASSET','CN:REPAIR','CN:PROFIT']);
  expect(s.strategies!.financial_discount!.qualified).toEqual(['CN:PROFIT','CN:CHEAP']);
  expect(s.candidateQueue.find(r=>r.id==='CN:REPAIR')?.backupStrategy).toBe('earnings_repair');
 });

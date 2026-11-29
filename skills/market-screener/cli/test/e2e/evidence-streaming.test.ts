@@ -35,8 +35,10 @@ it('preserves every evaluation across streamed and legacy archives, queries, rep
   for await(const record of opened.records()) {expect(record.result).toEqual(run.results[count]);expect(record.company).toEqual(run.input.companies[count++]);}
   expect(count).toBe(24);
   const {stdout}=await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','explain','600012','--from-run',output]);
-  expect(JSON.parse(stdout).result).toEqual(run.results[11]);
-  expect(JSON.parse(stdout).facts.some((f:{field:string;value:number})=>f.field==='parentProfit'&&f.value===111)).toBe(true);
+  const explained=JSON.parse(stdout);
+  expect(explained.result).toEqual(run.results[11]);
+  expect(explained.facts.some((f:{field:string;value:number})=>f.field==='parentProfit'&&f.value===111)).toBe(true);
+  expect(explained.sources.map((s:{id:string})=>s.id)).toEqual(['income-11.json']);
   const legacy=path.join(dir,'legacy');await fs.cp(output,legacy,{recursive:true});
   const input=JSON.stringify(run.input),results=JSON.stringify(run.results),manifest=structuredClone(run.manifest);
   manifest.schemaVersion=1;delete manifest.hashes['companies.jsonl'];delete manifest.hashes['results.jsonl'];
@@ -134,5 +136,10 @@ it('derives saved-run necessary-condition and collection diagnostics from stream
   const printed=JSON.parse(stdout);
   for(const [key,value] of Object.entries(run.summary)) expect(printed[key]).toEqual(value);
   expect(printed.diagnostics).toEqual(diagnostics);
+  const summaryReport=path.join(dir,'breakdown-summary.json');
+  const summaryRes=await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','filter-breakdown','--from-run',output,'--summary','--report',summaryReport],{cwd:new URL('../../',import.meta.url).pathname});
+  expect(summaryRes.stdout.trim()).toBe('');
+  const summaryJson=JSON.parse(await fs.readFile(summaryReport,'utf8'));
+  expect(summaryJson.diagnostics.collection.issues).toEqual({itemCount:diagnostics.collection.issues.items.length,missingConditionCount:Object.keys(diagnostics.collection.issues.missingConditions).length,byEndpointAndReason:diagnostics.collection.issues.byEndpointAndReason});
  } finally {await fs.rm(dir,{recursive:true,force:true});}
 },30000);

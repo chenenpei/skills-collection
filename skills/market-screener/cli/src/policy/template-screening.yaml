@@ -265,7 +265,7 @@ metricPolicy:
       demote_warn_rate: 0.5
       min_routed: 5
   metric_source_hygiene:
-    ref: README.md#美股与历史功能
+    ref: README.md#美股与价格观察
     policy: missing_over_proxy
     cn_vendor_roic:
       report: RPT_F10_FINANCE_MAINFINADATA
@@ -341,7 +341,7 @@ metricPolicy:
       data_confidence: null
   funnel_flags:
     appended_to: candidate_record.funnel_flags
-    consumed_by: orchestrator and stock-analysis-audit Deep hints
+    consumed_by: downstream template inspection and optional qualitative review
   routing_method:
     values:
       - gics

@@ -1017,8 +1017,14 @@ it('collects an independent leasing lead before specialist enrichment, saves its
   expect(await replayEvidenceRun(run)).toMatchObject({matches:true,count:1});
   const {execFile}=await import('node:child_process'),{promisify}=await import('node:util');
   const result=await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','candidates',run,'--financial-leads'],{cwd:new URL('../../',import.meta.url).pathname});
-  expect(JSON.parse(result.stdout)).toMatchObject({count:1,candidates:[{id:`CN:${ticker}`,selection:{tier:3,displayed:false}}]});
-  expect(JSON.parse(result.stdout).candidates[0]).not.toHaveProperty('recentFinancials');
+  const leads=JSON.parse(result.stdout);
+  expect(leads).toMatchObject({count:1,candidates:[{id:`CN:${ticker}`,method:'financial_lease',price:5,quoteDate:'2026-09-09',pb:0.5,selection:{tier:3,displayed:false}}]});
+  expect(leads.candidates[0]).not.toHaveProperty('recentFinancials');
+  expect(leads.candidates[0].selection).not.toHaveProperty('ranking');
+  const compact=JSON.parse((await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','candidates',run,'--financial-leads','--compact'],{cwd:new URL('../../',import.meta.url).pathname})).stdout);
+  expect(compact.candidates[0].financialDiscount).not.toHaveProperty('conditions');
+  const displayed=JSON.parse((await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','candidates',run,'--displayed'],{cwd:new URL('../../',import.meta.url).pathname})).stdout);
+  expect(displayed.count).toBe(0);
  } finally {await fs.rm(dir,{recursive:true,force:true});}
 },20000);
 
@@ -1063,7 +1069,10 @@ it('supplements frozen research qualifiers only, preserves annual decisions on f
     const output=await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','candidates',run],{cwd:new URL('../../',import.meta.url).pathname});
     const rows=JSON.parse(output.stdout).candidates;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ranking:after.researchRanking,recentFinancials:newHint,selection:{displayed:true}});
+    expect(rows[0]).toMatchObject({method:'nonfinancial',ranking:after.researchRanking,recentFinancials:newHint,selection:{displayed:true}});
+    expect(rows[0].selection).not.toHaveProperty('ranking');
+    const compactRows=JSON.parse((await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','candidates',run,'--compact'],{cwd:new URL('../../',import.meta.url).pathname})).stdout).candidates;
+    expect(compactRows[0].recentFinancials.metrics.every((m:Record<string,unknown>)=>!('factIds' in m))).toBe(true);
    } else if(mode==='failure') {
     const run=path.join(dir,'missing-run');await runEvidenceSnapshot(result.inputFile,run,{policyFile:new URL('../../src/policy/cn-screening.yaml',import.meta.url).pathname,strategy:'all',displayLimit:0});
     const {execFile}=await import('node:child_process'),{promisify}=await import('node:util');

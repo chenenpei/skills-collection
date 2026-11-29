@@ -14,6 +14,10 @@
 | **stock-analysis-audit** | 对个股和基金类产品做证据优先的投资审计。个股侧重商业模式、财务质量、护城河、条件式价格分层、机会成本和对抗分析；基金侧覆盖 ETF、指数基金、主动基金等，重点看基金结构、持仓暴露、费用、同类基金比较和组合角色。支持轻量审计与深度审计，兼容 Lite／Deep。`references/` 集中研究规则与报告要求，`chatbot.md` 提供可直接复制的提示词，使用说明和示例见技能 README。结论仅供研究辅助，非投资建议。 |
 | **market-screener** | 面向 A 股和美股个股的确定性定量筛选。A 股使用年度财务证据、适用行业方法与独立折价策略，美股使用季度模板；输出可解释、可比较和可重放的研究候选。TypeScript CLI 可独立运行，无需 LLM；可按需搭配独立的 **stock-analysis-audit** 做定性研究。规则位于 `cli/src/policy/`，使用方式见 [README](skills/market-screener/README.md)。 |
 
+### 组合工作流示例
+
+- **[周期性股市观察与研究工作流](guides/investing-workflow.md)**：说明如何按财报季与市场回调节奏，将独立的 `market-screener`（全市场定量初筛）与 `stock-analysis-audit`（候选池全量轻量审计 → 优先标的深度审计 → 跨季度增量跟踪）串成低频观察闭环。
+
 ## 安装
 
 使用 [skills CLI](https://github.com/vercel-labs/skills)。仓库：**[https://github.com/chenenpei/skills-collection](https://github.com/chenenpei/skills-collection)**

@@ -78,9 +78,15 @@ describe('CLI policy dispatch',()=>{
   expect(calls.snapshot[0]?.slice(0,2)).toEqual(['/collected.json','/out/2026-Q3/CN']);
   expect(calls.legacy).toHaveLength(0);expect(process.exitCode).toBe(130);
  });
+ it('defaults US --spec to the bundled policy directory when omitted',async()=>{
+  const {runCli}=await import('../src/cli.js');
+  const {DEFAULT_POLICY_DIR}=await import('../src/shared/runtime.js');
+  await runCli(['node','screener','run','--markets','US','--quarter','2026-Q3','--output','/out']);
+  expect(calls.legacy[0]?.[0]).toMatchObject({markets:'US',quarter:'2026-Q3',output:'/out',spec:DEFAULT_POLICY_DIR});
+ });
  it('rejects an incomplete mixed request before identity collection',async()=>{
   const {runCli}=await import('../src/cli.js');
-  await expect(runCli(['node','screener','run','--markets','CN,US','--quarter','2026-Q3','--output','/out'])).rejects.toThrow(/Legacy US run requires/);
+  await expect(runCli(['node','screener','run','--markets','CN,US','--quarter','2026-Q3'])).rejects.toThrow(/Legacy US run requires/);
   expect(calls.universe).toHaveLength(0);expect(calls.evidence).toHaveLength(0);expect(calls.snapshot).toHaveLength(0);
  });
 });

@@ -138,6 +138,8 @@ it('links a reusable scope review to dated issuer PDF text and replays its origi
   expect(run.input.companies[0].latestFiscalYear).toBe(2025); // The report exists even though its numeric tables are not parsed.
   expect(run.results[0].quality).toBe('unknown');
   expect(run.input.sources.find(s=>s.id==='report')?.path).toMatch(/\.pdf$/);
+  const explained=JSON.parse((await promisify(execFile)(process.execPath,['--import','tsx','src/cli.ts','explain','600660','--from-run',output],{cwd:new URL('../../',import.meta.url).pathname})).stdout);
+  expect(explained.sources.map((s:{id:string})=>s.id).sort()).toEqual(['discovery','quote','report','review']);
   expect(await replayEvidenceRun(output)).toMatchObject({matches:true,count:1});
 });
 
