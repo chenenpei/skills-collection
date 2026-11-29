@@ -312,13 +312,19 @@ export function createEvaluationAccumulator(
       const opportunityIds =
           strategy === "all" ? dedupeCompanies(sorted(opportunities)) : sorted(opportunities),
         researchIds = strategy === "all" ? dedupeCompanies(sorted(research)) : sorted(research);
-      // Independent backup seats never consume a research seat. Asset coverage is
-      // listed before financial book/earnings leads with specialist risks pending.
+      // Independent backup seats never consume a research seat. Ordering follows
+      // evidence completeness: asset coverage (NCAV), then seven-year nonfinancial
+      // earnings repair, then financial book-discount leads with specialist risks pending.
       const tiered = strategy === "all" || strategy === "financial";
+      const repairOrder = (s: "earnings_repair" | "financial_discount") =>
+        s === "earnings_repair" ? 0 : 1;
       const weakIds = [...weak]
         .sort(
           (a, b) =>
-            b.earningsYield - a.earningsYield || (a.pb === b.pb ? 0 : a.pb - b.pb) || a.id.localeCompare(b.id, "en"),
+            repairOrder(a.strategy) - repairOrder(b.strategy) ||
+            b.earningsYield - a.earningsYield ||
+            (a.pb === b.pb ? 0 : a.pb - b.pb) ||
+            a.id.localeCompare(b.id, "en"),
         )
         .map((r) => r.id);
       const assetIds = [...assetBackups].sort((a, b) => b.value - a.value || a.id.localeCompare(b.id, "en")).map(r => r.id);
