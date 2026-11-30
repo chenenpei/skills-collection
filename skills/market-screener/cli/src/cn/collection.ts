@@ -134,7 +134,7 @@ export async function collectCnEvidence(
       options.budget === undefined ? undefined : collectionBudgetSchema.parse(options.budget),
     fetch = dependencies.fetch ?? httpFetch,
     now = dependencies.now ?? Date.now;
-  const annualCacheDays = options.annualCacheDays ?? 30;
+  const annualCacheDays = options.annualCacheDays ?? 180;
   if (!Number.isFinite(annualCacheDays) || annualCacheDays < 0 || annualCacheDays > 365)
     throw new Error("Annual cache days must be between 0 and 365");
   if (options.recentOnly && options.asOf === undefined)

@@ -38,10 +38,10 @@
 在 `skills/market-screener/cli` 目录执行（加 `-s` 保证输出为纯净 JSON；首次使用先 `npm install`）：
 
 ```bash
-# 1) 全市场联网采集（新指定输出目录，不覆盖历史归档）
+# 1) 每年年报季后（如 5 月初）建议跑一次全新全市场采集（不带 --cache-from），彻底刷新全年历史三表与追溯重述
 npm run -s dev -- run --output ../../../.scratch/market-screener/runs/cn-YYYYMMDD
 
-# 2) 若同年度内重跑（仅刷新行情、股本、最新季报并复用年报三表缓存）
+# 2) 年内中报/三季报或回调加跑（复用历史年报三表缓存，默认 180 天复核，并自动刷新行情、股本、最新季报及有更新披露的年报）
 npm run -s dev -- run \
   --cache-from ../../../.scratch/market-screener/runs/<上次归档>/input.json \
   --output ../../../.scratch/market-screener/runs/cn-YYYYMMDD
