@@ -321,7 +321,7 @@ export async function runCli(argv: string[]): Promise<void> {
     )
     .option(
       "--annual-cache-days <n>",
-      "Annual statement refresh interval in days (default 30, 0 disables reuse, max 365)",
+      "Annual statement refresh interval in days (default 180, 0 disables reuse, max 365)",
     )
     .option("--budget-file <path>", "Override the bounded CN collection budget with JSON")
     .option("--no-pdf", "Use structured sources only during CN collection")

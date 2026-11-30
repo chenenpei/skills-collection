@@ -923,17 +923,20 @@ it('bounds a persistently broken Tencent daily endpoint while retaining independ
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
 
-it('refreshes indicators and quotes but reuses annual statements within the default 30-day cache window, invalidating expiry, override, or a revised report',async()=>{
+it('refreshes indicators and quotes but reuses annual statements within the default 180-day cache window, invalidating expiry, override, or a revised report',async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cn-live-annual-cache-'));
  try {
   const firstAt='2026-09-10T08:00:00.000Z',file=await writeQuoteReadyInput(dir,['600660'],firstAt);
   const response=async(url:string,init?:RequestInit)=>new URL(url).hostname==='emweb.securities.eastmoney.com'?quoteReadyStatementResponse(url,init):completeResponse(url,init);
   const first=await collectCnEvidence(file,path.join(dir,'first'),{pdfFallback:false,concurrency:1},{now:()=>Date.parse(firstAt),fetch:response});
+  await fs.mkdir(path.join(dir,'stale-id'));
+  const staleAt='2026-03-13T08:00:00.000Z',staleFile=await writeQuoteReadyInput(path.join(dir,'stale-id'),['600660'],staleAt);
+  const staleFirst=await collectCnEvidence(staleFile,path.join(dir,'stale-first'),{pdfFallback:false,concurrency:1},{now:()=>Date.parse(staleAt),fetch:response});
   for(const mode of ['warm','override','expired','revised'] as const) {
-   const urls:string[]=[],clock=Date.parse(firstAt)+(mode==='expired'?31*24:mode==='warm'||mode==='override'?25:1)*60*60*1000;
+   const urls:string[]=[],clock=Date.parse(firstAt)+(mode==='warm'||mode==='override'?25:1)*60*60*1000;
    // The public option is intentionally exercised at runtime too: a one-day
-   // policy must not silently inherit the default 30-day reuse window.
-   const options:any={cacheFile:first.inputFile,pdfFallback:false,concurrency:1,...(mode==='override'?{annualCacheDays:1}:{})};
+   // policy must not silently inherit the default 180-day reuse window.
+   const options:any={cacheFile:mode==='expired'?staleFirst.inputFile:first.inputFile,pdfFallback:false,concurrency:1,...(mode==='override'?{annualCacheDays:1}:{})};
    const result=await collectCnEvidence(file,path.join(dir,mode),options,{now:()=>clock,fetch:async(url,init)=>{
     urls.push(url);
     const res=await response(url,init);
