@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {loadEvidenceInput,sha256,resolveStatementMethod} from '../../src/cn/evidence.js';
+import {cnAnnualReportYear,loadEvidenceInput,sha256,resolveStatementMethod} from '../../src/cn/evidence.js';
 import type {CompanyFacts} from '../../src/shared/financial-model.js';
 import {evaluateCompany} from '../../src/cn/screening.js';
 import {parseCnListingPage,reconcileCnUniverse} from '../../src/cn/sources/listings.js';
@@ -869,4 +869,32 @@ it.each([
  resolveStatementMethod(c);
  expect(c.method.state).toBe(expected?'applies':'unresolved');
  if(expected)expect(c.method.value).toBe(expected);
+});
+
+it.each([
+ ['2025年年度报告', '东鹏饮料', '2025'],
+ ['2025年度报告', '重庆银行', '2025'],
+ ['东鹏饮料（集团）股份有限公司2025年年度报告', '东鹏饮料', '2025'],
+ ['东鹏饮料（集团）股份有限公司2023年年度报告全文', '东鹏饮料', '2023'],
+ ['上海农村商业银行股份有限公司2025年年度报告', '沪农商行', '2025'],
+ ['北京菜市口百货股份有限公司2025年年度报告', '菜百股份', '2025'],
+ ['招商银行股份有限公司2025年度报告', '招商银行', '2025'],
+ ['中国银河：2025年度报告', '中国银河', '2025'],
+ ['2024年年度报告全文（更正后）', '沪电股份', '2024'],
+ ['洛阳钼业2025年年度报告（更新版）', '洛阳钼业', '2025'],
+ ['江苏紫金农村商业银行股份有限公司2021年度报告（更正）', '紫金银行', '2021'],
+ ['中信建投证券股份有限公司2023年年度报告（标准版）', '中信建投', '2023'],
+ ['东鹏饮料（集团）股份有限公司2025年年度报告摘要', '东鹏饮料', undefined],
+ ['2025年度报告摘要', '重庆银行', undefined],
+ ['2021年年度报告（更新前）', '模塑科技', undefined],
+ ['2020年年度报告（更新后）（更新前）', '模塑科技', undefined],
+ ['交通银行H股公告-2022年度报告', '交通银行', undefined],
+ ['中信建投证券股份有限公司2023年年度报告（可视版）', '中信建投', undefined],
+ ['Santos2018年年度报告全文', '新奥股份', undefined],
+ ['关于2025年年度报告的更正公告', '东鹏饮料', undefined],
+ ['东鹏饮料（集团）股份有限公司2025年年度报告（英文版）', '东鹏饮料', undefined],
+ ['东鹏饮料（集团）股份有限公司2025年半年度报告', '东鹏饮料', undefined],
+ ['子公司东鹏饮料有限公司2025年年度报告', '东鹏饮料', undefined],
+])('matches CN annual report full-text titles while rejecting summaries and non-issuer disclosures: %s', (title, issuer, expected) => {
+ expect(cnAnnualReportYear(title, issuer)).toBe(expected);
 });

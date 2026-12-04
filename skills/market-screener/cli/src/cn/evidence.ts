@@ -2065,17 +2065,34 @@ function reviewedScopeFacts(
   });
 }
 
+const CN_ANNUAL_REPORT_BODY =
+  /^(20\d{2})年?年度报告(?:全文)?(?:[（(](?:全文|修订|修订版|修订稿|更正|更正版|更正后|更新后|更新版|标准版)[）)])*$/;
+const CN_ANNUAL_REPORT_NON_ISSUER_PREFIX =
+  /^(?:关于|独立董事|董事会|监事会|审计委员会|对|答复|回复|子公司|控股子公司|控股股东|参股|关联|担保|H股公告)/;
+
 /** PDF identity and publication come from its matched announcement, never from a fact assertion. */
 export function cnAnnualReportYear(title: string, issuerName?: string): string | undefined {
-  let normalized = title.replace(/\s/g, "");
+  const normalized = title.replace(/\s/g, "");
+  if (CN_ANNUAL_REPORT_NON_ISSUER_PREFIX.test(normalized)) return undefined;
   const issuer = issuerName?.replace(/\s/g, "");
-  if (issuer && normalized.startsWith(issuer))
-    normalized = normalized
+  if (issuer && normalized.startsWith(issuer)) {
+    const rest = normalized
       .slice(issuer.length)
-      .replace(/^(?:股份有限公司|有限责任公司|有限公司)?[：:]?/, "");
-  return normalized.match(
-    /^(20\d{2})年年度报告(?:[（(](?:全文|修订版|修订稿|更正版|更正后|更新后)[）)])?$/,
-  )?.[1];
+      .replace(/^(?:[（(]集团[）)])?(?:股份有限公司|有限责任公司|有限公司)?[：:]?/, "");
+    const matched = rest.match(CN_ANNUAL_REPORT_BODY)?.[1];
+    if (matched) return matched;
+  }
+  const legalPrefix = normalized.match(
+    /^([\u4e00-\u9fa5A-Za-z0-9·（）()]{2,40}?(?:股份有限公司|有限责任公司|有限公司))[：:]?(.*)$/,
+  );
+  if (
+    legalPrefix &&
+    !/(?:H股|英文|摘要|公告|子公司|控股股东)/.test(legalPrefix[1])
+  ) {
+    const matched = legalPrefix[2].match(CN_ANNUAL_REPORT_BODY)?.[1];
+    if (matched) return matched;
+  }
+  return normalized.match(CN_ANNUAL_REPORT_BODY)?.[1];
 }
 function disclosureAnnouncement(
   source: EvidenceInput["sources"][number],
