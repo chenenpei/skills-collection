@@ -305,6 +305,40 @@ c1It('uses a same-row consolidated liability only as a conservative bound for in
  const complete=c1Company();delete complete.checks.financing;bound(complete,1);expect(condition(complete,'N5')).toMatchObject({state:'unknown',missing:expect.arrayContaining(['reported_debt_liability_bound_conflict'])});
 });
 
+c1It('tightens the nonfinancial debt upper bound using same-row otherCurrentLiabilities only when shortBondsPayable is the sole missing debt item',()=>{
+ const setup=(oclValue:number, totalLiab=100)=>{
+  const c=c1Company();delete c.checks.financing;
+  c.facts=c.facts.filter(f=>f.field!=='shortBondsPayable');
+  for(const field of ['shortBorrowings','longBorrowings','bondsPayable','leaseLiabilities','currentNoncurrentLiabilities'])
+   for(const fact of c.facts.filter(f=>f.field===field&&f.year===2025))
+    fact.evidence=[{sourceId:'balance',locator:`/data/0/${field}`,raw:fact.value!}];
+  add(c,'liabilities',[totalLiab],c.currency,2025);
+  const liab=c.facts.find(f=>f.field==='liabilities'&&f.year===2025)!;
+  liab.period={start:'2025-12-31',end:'2025-12-31'};liab.evidence=[{sourceId:'balance',locator:'/data/0/TOTAL_LIABILITIES',raw:totalLiab}];
+  add(c,'otherCurrentLiabilities',[oclValue],c.currency,2025);
+  const ocl=c.facts.find(f=>f.field==='otherCurrentLiabilities'&&f.year===2025)!;
+  ocl.period={start:'2025-12-31',end:'2025-12-31'};ocl.evidence=[{sourceId:'balance',locator:'/data/0/OTHER_CURRENT_LIAB',raw:oclValue}];
+  c.facts.push({id:'balance-context',field:'balance.consolidatedContext',entity:c.companyId,year:2025,period:{start:'2025-12-31',end:'2025-12-31'},publishedAt:'2026-03-01',basis:c.basis,unit:'text',state:'observed',value:JSON.stringify({contract:'eastmoney_annual_consolidated_balance_v1',row:'/data/0'}),evidence:[{sourceId:'balance',locator:'/data/0/REPORT_DATE',raw:'2025-12-31'}]});
+  return c;
+ };
+ // Total liabilities=100 exceeds equity=50, but lower(5) + otherCurrentLiabilities(10) = 15 passes N5 & N6 by bound.
+ const tight=setup(10,100);
+ expect(condition(tight,'N5')).toMatchObject({state:'pass',proof:'bound',missing:expect.arrayContaining(['shortBondsPayable:2025'])});
+ expect(condition(tight,'N6')).toMatchObject({state:'pass',proof:'bound',missing:expect.arrayContaining(['shortBondsPayable:2025'])});
+ expect(evaluateCompany(tight,policy).derivedFacts?.some(f=>f.field==='reportedDebt')).toBe(false);
+ // Large ambiguous otherCurrentLiabilities (50 -> upper=55 > equity 50) stays unknown (never assumes zero).
+ expect(condition(setup(50,100),'N5').state).toBe('unknown');
+ // If a non-current debt component (bondsPayable) is also missing, otherCurrentLiabilities MUST NOT bound it.
+ const twoMissing=setup(10,100);
+ twoMissing.facts=twoMissing.facts.filter(f=>f.field!=='bondsPayable');
+ expect(condition(twoMissing,'N5').state).toBe('unknown');
+ // Wrong row peer or negative otherCurrentLiabilities cannot tighten the bound.
+ const wrongRow=setup(10,100);
+ wrongRow.facts.find(f=>f.field==='otherCurrentLiabilities')!.evidence[0]!.locator='/data/1/OTHER_CURRENT_LIAB';
+ expect(condition(wrongRow,'N5').state).toBe('unknown');
+ expect(condition(setup(-1,100),'N5').state).toBe('unknown');
+});
+
 c1It('fails negative FCF directly and adjusts P3 only for a known special claim',()=>{
   const c=c1Company();for(const f of c.facts.filter(f=>f.field==='capex')) f.value=20;
   expect(condition(c,'N4')).toMatchObject({state:'fail',reason:'threshold'});

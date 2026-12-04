@@ -1347,7 +1347,7 @@ function deriveCompanyFacts(c: CompanyFacts): FinancialFact[] {
         );
   };
   for (let year = c.latestFiscalYear - 7; year <= c.latestFiscalYear; year++) {
-    for (const field of reportedDebtComponents) {
+    for (const field of [...reportedDebtComponents, "otherCurrentLiabilities"]) {
       record(
         field,
         year,
@@ -1478,32 +1478,48 @@ function boundedReportedDebt(c: CompanyFacts, year: number): Quantity {
   // corroborating copies may come from another captured response; read() above
   // has already rejected differences in value, period, unit or state.
   // A verified zero adds no debt, so a same-scope absence disclosure needs no row peer.
-  const peerDebtFacts = [...fixed, supplemental].every(
-    (q) =>
-      (isExact(q) && q.low === 0) ||
-      !q.facts.length ||
-      q.facts.some((id) => {
-        const f = c.facts.find((candidate) => candidate.id === id);
-        try {
-          const row = JSON.parse(String(context.value)).row;
-          return !!f?.evidence.some(
-            (e) => e.sourceId === context.evidence[0]!.sourceId && e.locator.startsWith(`${row}/`),
-          );
-        } catch {
-          return false;
-        }
-      }),
-  );
+  const isRowPeer = (q: Quantity) =>
+    (isExact(q) && q.low === 0) ||
+    !q.facts.length ||
+    q.facts.some((id) => {
+      const f = c.facts.find((candidate) => candidate.id === id);
+      try {
+        const row = JSON.parse(String(context.value)).row;
+        return !!f?.evidence.some(
+          (e) => e.sourceId === context.evidence[0]!.sourceId && e.locator.startsWith(`${row}/`),
+        );
+      } catch {
+        return false;
+      }
+    });
+  const peerDebtFacts = [...fixed, supplemental].every(isRowPeer);
   if (!peerDebtFacts) return direct;
   if (lower.low > liabilities.low)
     return unresolved(
       "reported_debt_liability_bound_conflict",
       distinct([...lower.facts, ...liabilities.facts, context.id]),
     );
+  // Under CAS general-enterprise balance sheet format, nonfinancial short-term bonds
+  // sit inside otherCurrentLiabilities when no dedicated SHORT_BOND_PAYABLE line is reported.
+  const missingFixed = reportedDebtComponents.filter((field) => !isExact(read(c, field, year)));
+  const otherCurrent = read(c, "otherCurrentLiabilities", year);
+  const canBoundShortBondsByOtherCurrent =
+    missingFixed.length === 1 &&
+    missingFixed[0] === "shortBondsPayable" &&
+    isExact(supplemental) &&
+    isExact(otherCurrent) &&
+    otherCurrent.low >= 0 &&
+    isRowPeer(otherCurrent);
+  const upper = canBoundShortBondsByOtherCurrent
+    ? Math.min(liabilities.low, lower.low + otherCurrent.low)
+    : liabilities.low;
+  const boundFacts = canBoundShortBondsByOtherCurrent
+    ? [...lower.facts, ...liabilities.facts, ...otherCurrent.facts, context.id]
+    : [...lower.facts, ...liabilities.facts, context.id];
   return {
     ...lower,
-    high: liabilities.low,
-    facts: distinct([...lower.facts, ...liabilities.facts, context.id]),
+    high: upper,
+    facts: distinct(boundFacts),
   };
 }
 interface RegulatoryPeriod {

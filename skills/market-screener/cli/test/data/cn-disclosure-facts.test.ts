@@ -333,10 +333,11 @@ it('keeps consolidated profit, equity and financing components distinct from par
 
 it('reads financing note balances without adding inclusive totals or treating an ambiguous payable as debt',()=>{
   const facts=parseCnDisclosureFacts(fixture.document,{sourceId:'fuyao-report',basis:'CAS-FY2025'});
-  const expected={currentBorrowings:5_081_033_177,currentLeaseLiabilities:145_728_540,currentLongPayables:5_690_430,otherCurrentLiabilities:604_338_794,longPayables:48_164_622};
+  const expected={currentBorrowings:5_081_033_177,currentLeaseLiabilities:145_728_540,currentLongPayables:5_690_430,otherCurrentLiabilities:604_338_794,shortBondsPayable:502_847_580,longPayables:48_164_622};
   for(const [field,value] of Object.entries(expected)) {
     expect(facts.filter(f=>f.field===field && f.year===2025)).toEqual(expect.arrayContaining([expect.objectContaining({value,period:{start:'2025-12-31',end:'2025-12-31'},unit:'CNY'})]));
   }
+  expect(facts.find(f=>f.field==='shortBondsPayable' && f.year===2025)?.evidence).toHaveLength(1);
   expect(facts.find(f=>f.field==='bondsPayableAbsentAtYearEnd')).toMatchObject({value:true,unit:'boolean',year:2025});
   expect(facts.some(f=>['currentFinancingLiabilities','noncurrentFinancingPayables','debt'].includes(f.field))).toBe(false);
   const noUnit=structuredClone(fixture.document);
@@ -570,4 +571,90 @@ it('does not treat a page-truncated segment definition as complete activity evid
  expect(segments.rows).toHaveLength(4);
  expect(segments.rows.every((row:{definition?:string})=>row.definition===undefined)).toBe(true);
  expect(segments.rows[2].assetsFactId).toBeDefined();
+});
+
+it('extracts shortBondsPayable amounts and statutory absence across CAS note and balance-sheet variants without guessing ambiguous rows', () => {
+  const casDoc = (noteLines: string[], extraPages: Record<string, { text: string; lines: string[] }> = {}) => ({
+    entity: '605499',
+    periodEnd: '2025-12-31',
+    publishedAt: '2026-04-01',
+    pages: {
+      '10': {
+        text: ['东鹏饮料（集团）股份有限公司2025年年度报告', '1、遵循企业会计准则的声明', '本公司编制的财务报表符合企业会计准则的要求，真实、完整地反映了本公司财务状况。', '七、合并财务报表项目注释', ...noteLines].join('\n'),
+        lines: ['东鹏饮料（集团）股份有限公司2025年年度报告', '1、遵循企业会计准则的声明', '本公司编制的财务报表符合企业会计准则的要求，真实、完整地反映了本公司财务状况。', '七、合并财务报表项目注释', ...noteLines],
+      },
+      ...extraPages,
+    },
+  });
+
+  // 1. Statutory absence in Note 44 + dotless (1)应付债券 + balance sheet 七、32 / 七.47 note refs
+  const absentFacts = parseCnDisclosureFacts(
+    casDoc(
+      [
+        '44、其他流动负债',
+        '其他流动负债情况',
+        '√适用 □不适用',
+        '单位：元 币种：人民币',
+        '项目 期末余额 期初余额',
+        '待转销项税 362,542,189.00 371,520,129.99',
+        '合计 362,542,189.00 371,520,129.99',
+        '短期应付债券的增减变动：',
+        '□适用 √不适用',
+        '45、长期借款',
+        '(1). 长期借款分类',
+        '□适用 √不适用',
+        '46、应付债券',
+        '(1)应付债券',
+        '□适用 √不适用',
+      ],
+      {
+        '5': {
+          text: ['合并资产负债表', '单位：元 币种：人民币', '项目 附注 2025年12月31日 2024年12月31日', '短期借款 七、32 6,630,229,703.11 6,551,336,921.28', '租赁负债 七.47 404,395,860.38 85,454,382.38'].join('\n'),
+          lines: ['合并资产负债表', '单位：元 币种：人民币', '项目 附注 2025年12月31日 2024年12月31日', '短期借款 七、32 6,630,229,703.11 6,551,336,921.28', '租赁负债 七.47 404,395,860.38 85,454,382.38'],
+        },
+      },
+    ),
+    { sourceId: 'dongpeng-like', basis: 'CAS' },
+  );
+  expect(absentFacts.find((f) => f.field === 'shortBondsPayableAbsentAtYearEnd')).toMatchObject({ year: 2025, value: true });
+  expect(absentFacts.find((f) => f.field === 'longBorrowingsAbsentAtYearEnd')).toMatchObject({ year: 2025, value: true });
+  expect(absentFacts.find((f) => f.field === 'bondsPayableAbsentAtYearEnd')).toMatchObject({ year: 2025, value: true });
+  expect(absentFacts.find((f) => f.field === 'shortBorrowings' && f.year === 2025)?.value).toBe(6_630_229_703.11);
+  expect(absentFacts.find((f) => f.field === 'leaseLiabilities' && f.year === 2025)?.value).toBe(404_395_860.38);
+
+  // 2. Two-column short-term bonds (like Yili) are extracted accurately and cannot be erased by a later checkbox
+  const yiliFacts = parseCnDisclosureFacts(
+    casDoc([
+      '44、其他流动负债',
+      '其他流动负债情况',
+      '√适用 □不适用',
+      '单位：元 币种：人民币',
+      '项目 期末余额 期初余额',
+      '短期应付债券 9,043,394,520.53 10,024,230,136.98',
+      '待转销项税 1,402,414,549.61 1,404,429,343.34',
+      '合计 10,445,809,070.14 11,428,659,480.32',
+      '短期应付债券的增减变动：',
+      '□适用 √不适用',
+    ]),
+    { sourceId: 'yili-like', basis: 'CAS' },
+  );
+  expect(yiliFacts.find((f) => f.field === 'shortBondsPayable' && f.year === 2025)?.value).toBe(9_043_394_520.53);
+  expect(yiliFacts.find((f) => f.field === 'shortBondsPayable' && f.year === 2024)?.value).toBe(10_024_230_136.98);
+  expect(yiliFacts.some((f) => f.field === 'shortBondsPayableAbsentAtYearEnd')).toBe(false);
+
+  // 3. Symmetric/ambiguous single-column short-bond row MUST NOT be guessed
+  const ambiguousFacts = parseCnDisclosureFacts(
+    casDoc([
+      '44、其他流动负债',
+      '其他流动负债情况',
+      '√适用 □不适用',
+      '单位：元 币种：人民币',
+      '项目 期末余额 期初余额',
+      '短期应付债券 100.00',
+      '其他 100.00',
+      '合计 100.00 100.00',
+    ]),
+    { sourceId: 'ambiguous-ocl', basis: 'CAS' },
+  );
+  expect(ambiguousFacts.some((f) => f.field === 'shortBondsPayable')).toBe(false);
 });

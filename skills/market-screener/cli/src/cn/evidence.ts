@@ -2066,7 +2066,7 @@ function reviewedScopeFacts(
 }
 
 const CN_ANNUAL_REPORT_BODY =
-  /^(20\d{2})年?年度报告(?:全文)?(?:[（(](?:全文|修订|修订版|修订稿|更正|更正版|更正后|更新后|更新版|标准版)[）)])*$/;
+  /^(20\d{2})(?:年?年度报告|年年报)(?:全文)?(?:[（(](?:全文|修订|修订版|修订稿|更正|更正版|更正后|更新后|更新版|标准版)[）)])*$/;
 const CN_ANNUAL_REPORT_NON_ISSUER_PREFIX =
   /^(?:关于|独立董事|董事会|监事会|审计委员会|对|答复|回复|子公司|控股子公司|控股股东|参股|关联|担保|H股公告)/;
 
@@ -2092,7 +2092,7 @@ export function cnAnnualReportYear(title: string, issuerName?: string): string |
     const matched = legalPrefix[2].match(CN_ANNUAL_REPORT_BODY)?.[1];
     if (matched) return matched;
   }
-  return normalized.match(CN_ANNUAL_REPORT_BODY)?.[1];
+  return normalized.replace(/^(?:本公司|公司)[：:]?/, "").match(CN_ANNUAL_REPORT_BODY)?.[1];
 }
 function disclosureAnnouncement(
   source: EvidenceInput["sources"][number],
