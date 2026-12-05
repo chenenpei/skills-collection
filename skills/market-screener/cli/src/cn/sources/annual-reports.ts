@@ -513,6 +513,8 @@ function fieldFor(kind: Statement, label: string): string | undefined {
       租赁负债: "leaseLiabilities",
       应付票据: "notesPayable",
       应付债券: "bondsPayable",
+      应付短期债券: "shortBondsPayable",
+      短期应付债券: "shortBondsPayable",
       一年内到期的非流动负债: "currentNoncurrentLiabilities",
       长期应付款: "longPayables",
       其他流动负债: "otherCurrentLiabilities",
@@ -1008,7 +1010,11 @@ function consolidatedNoteContexts(document: DisclosureText): Map<string, Map<num
       consolidated = undefined;
     }
     previousPage = Number(page);
-    if (!content.lines.slice(0, 3).some((line) => compact(line).includes(`${year}年年度报告`))) {
+    if (
+      !content.lines
+        .slice(0, 3)
+        .some((line) => new RegExp(`${year}(?:年?年度报告|年年报)`).test(compact(line)))
+    ) {
       cas = undefined;
       consolidated = undefined;
       continue;
@@ -1022,12 +1028,13 @@ function consolidatedNoteContexts(document: DisclosureText): Map<string, Map<num
       }
       if (/^(?:[一二三四五六七八九十]+、)?母公司(?:财务)?报表/.test(line)) consolidated = undefined;
       if (
-        /^\d+、遵循企业会计准则的声明$/.test(line) &&
-        content.lines
-          .slice(i + 1, i + 3)
-          .map(compact)
-          .join("")
-          .startsWith("本公司所编制的财务报表符合企业会计准则的要求")
+        /^(?:\d+[、.]|[（(]\d+[）)]\.?)遵循企业会计准则的声明$/.test(line) &&
+        /^本公司(?:(?:所)?编制(?:的)?)?(?:20\d{2}年度)?财务报表符合企业会计准则的要求/.test(
+          content.lines
+            .slice(i + 1, i + 3)
+            .map(compact)
+            .join(""),
+        )
       ) {
         cas = `/pages/${page}/lines/${i}`;
         consolidated = undefined;
@@ -1142,12 +1149,35 @@ function financingNoteFacts(
     一年内到期的长期应付款: "currentLongPayables",
     一年内到期的应付债券: "currentBondsPayable",
   };
+  const notApplicableBox = /^□适用[√☑]不适用$/;
+  const shortBondLabel = /^(?:短期应付债券|应付短期债券|超短期融资券|短期融资券)$/;
+  const twoCellsWithDash = new RegExp(
+    `^(.*?)\\s+(${numberToken}|—|-)\\s+(${numberToken}|—|-)\\s*$`,
+  );
+  const oneCell = new RegExp(`^(.*?)\\s+(${numberToken})\\s*$`);
+  const parseAmount = (token: string, unitScale: number): number | undefined => {
+    if (token === "—" || token === "-") return undefined;
+    const value = Number(token.replaceAll(",", "").replace(/[−－]/g, "-")) * unitScale;
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  };
+  interface OclRow {
+    label: string;
+    closing?: number;
+    opening?: number;
+    single?: number;
+    page: string;
+    lineIndex: number;
+    raw: string;
+  }
   const facts: FinancialFact[] = [];
   const year = Number(document.periodEnd.slice(0, 4));
   let section: string | undefined,
     scale: number | undefined,
     columns = false,
     consumed = false,
+    oclTableDone = false,
+    oclHasShortBond = false,
+    oclRows: OclRow[] = [],
     contextKey = "";
   let preceding = "";
   for (const [page, content] of Object.entries(document.pages).sort(
@@ -1157,12 +1187,18 @@ function financingNoteFacts(
       const context = contexts.get(page)?.get(i);
       if (!context) {
         section = undefined;
+        oclTableDone = false;
+        oclHasShortBond = false;
+        oclRows = [];
         contextKey = "";
         continue;
       }
       const key = `${context.cas}:${context.consolidated}`;
       if (key !== contextKey) {
         section = undefined;
+        oclTableDone = false;
+        oclHasShortBond = false;
+        oclRows = [];
         contextKey = key;
       }
       const line = compact(raw).replaceAll("1年内", "一年内");
@@ -1172,6 +1208,9 @@ function financingNoteFacts(
         scale = undefined;
         columns = false;
         consumed = false;
+        oclTableDone = false;
+        oclHasShortBond = false;
+        oclRows = [];
         preceding = line;
         continue;
       }
@@ -1181,10 +1220,36 @@ function financingNoteFacts(
       // Only the named balance/classification subsection proves absence. A later
       // 'overdue loans: not applicable' cannot erase an existing loan balance.
       if (
-        line === "□适用√不适用" &&
+        section === "其他流动负债" &&
+        notApplicableBox.test(line) &&
+        /^短期应付债券(?:的)?增减变动[：:]?$/.test(preceding)
+      ) {
+        if (!oclHasShortBond) {
+          facts.push({
+            id: `${options.sourceId}:${page}:${i}:shortBondsPayable:absent`,
+            field: "shortBondsPayableAbsentAtYearEnd",
+            entity: document.entity,
+            year,
+            period: { start: document.periodEnd, end: document.periodEnd },
+            publishedAt: document.publishedAt,
+            basis: options.basis,
+            unit: "boolean",
+            state: "observed",
+            value: true,
+            evidence: [{ sourceId: options.sourceId, locator: `/pages/${page}/lines/${i}`, raw }],
+            reason,
+          });
+        }
+        consumed = true;
+        continue;
+      }
+      if (
+        !oclTableDone &&
+        notApplicableBox.test(line) &&
         (preceding.replace(/^\d+、/, "") === section ||
           (section === "长期应付款" && preceding === "项目列示") ||
-          new RegExp(`^[（(]1[）)]\\.${section}(?:分类|列示)?$`).test(preceding))
+          (section === "其他流动负债" && preceding === "其他流动负债情况") ||
+          new RegExp(`^[（(]1[）)]\\.?${section}(?:分类|列示)?$`).test(preceding))
       ) {
         facts.push({
           id: `${options.sourceId}:${page}:${i}:${field}:absent`,
@@ -1200,10 +1265,16 @@ function financingNoteFacts(
           evidence: [{ sourceId: options.sourceId, locator: `/pages/${page}/lines/${i}`, raw }],
           reason,
         });
-        consumed = true;
+        if (section === "其他流动负债") {
+          oclTableDone = true;
+          columns = false;
+        } else {
+          consumed = true;
+        }
         continue;
       }
       preceding = line;
+      if (oclTableDone) continue;
       const unit = line.match(/^单位[：:](元|千元|万元)币种[：:]人民币$/);
       if (/单位[：:]/.test(line)) {
         scale = unit
@@ -1217,8 +1288,38 @@ function financingNoteFacts(
       }
       if (!columns || !scale) continue;
       const values = raw.match(twoValues);
+      if (section === "其他流动负债" && !values) {
+        const dashRow = raw.match(twoCellsWithDash);
+        const singleRow = !dashRow ? raw.match(oneCell) : null;
+        if (dashRow) {
+          const rowLabel = compact(dashRow[1]).replaceAll("1年内", "一年内");
+          if (rowLabel && rowLabel !== "合计") {
+            const closing = parseAmount(dashRow[2], scale) ?? 0;
+            const opening = parseAmount(dashRow[3], scale) ?? 0;
+            if (shortBondLabel.test(rowLabel) && closing > 0) oclHasShortBond = true;
+            oclRows.push({ label: rowLabel, closing, opening, page, lineIndex: i, raw });
+          }
+        } else if (singleRow) {
+          const rowLabel = compact(singleRow[1]).replaceAll("1年内", "一年内");
+          const amount = parseAmount(singleRow[2], scale);
+          if (rowLabel && rowLabel !== "合计" && amount !== undefined) {
+            if (shortBondLabel.test(rowLabel)) oclHasShortBond = true;
+            oclRows.push({ label: rowLabel, single: amount, page, lineIndex: i, raw });
+          }
+        }
+        continue;
+      }
       if (!values) continue;
       const label = compact(values[1]).replaceAll("1年内", "一年内");
+      if (section === "其他流动负债" && label !== "合计") {
+        const closing = parseAmount(values[2], scale);
+        const opening = parseAmount(values[3], scale);
+        if (closing !== undefined && opening !== undefined) {
+          if (shortBondLabel.test(label) && closing > 0) oclHasShortBond = true;
+          oclRows.push({ label, closing, opening, page, lineIndex: i, raw });
+        }
+        continue;
+      }
       const rowField =
         label === "合计"
           ? field
@@ -1246,7 +1347,108 @@ function financingNoteFacts(
           reason,
         });
       }
-      if (label === "合计") consumed = true;
+      if (section === "其他流动负债" && label === "合计") {
+        const closingTotal = parseAmount(values[2], scale);
+        const openingTotal = parseAmount(values[3], scale);
+        const tol = Math.max(0.05 * scale, 0.05);
+        const ambiguous = oclRows.filter((r) => r.single !== undefined);
+        let resolvedAll = ambiguous.length === 0;
+        if (
+          ambiguous.length === 1 &&
+          closingTotal !== undefined &&
+          openingTotal !== undefined
+        ) {
+          const knownClose = oclRows.reduce((acc, r) => acc + (r.closing ?? 0), 0);
+          const knownOpen = oclRows.reduce((acc, r) => acc + (r.opening ?? 0), 0);
+          const remClose = closingTotal - knownClose;
+          const remOpen = openingTotal - knownOpen;
+          const onlyRow = ambiguous[0]!;
+          const v = onlyRow.single!;
+          const fitsClose = Math.abs(remClose - v) <= tol && Math.abs(remOpen) <= tol;
+          const fitsOpen = Math.abs(remOpen - v) <= tol && Math.abs(remClose) <= tol;
+          if (fitsClose && !fitsOpen) {
+            onlyRow.closing = v;
+            onlyRow.opening = 0;
+            resolvedAll = true;
+          } else if (fitsOpen && !fitsClose) {
+            onlyRow.closing = 0;
+            onlyRow.opening = v;
+            resolvedAll = true;
+          }
+        }
+        const bondRows = oclRows.filter((r) => shortBondLabel.test(r.label));
+        const anchor = bondRows.length === 1 ? bondRows[0] : undefined;
+        if (anchor && anchor.closing !== undefined) {
+          const closing = anchor.closing;
+          const bondEvidence = [
+            {
+              sourceId: options.sourceId,
+              locator: `/pages/${anchor.page}/lines/${anchor.lineIndex}`,
+              raw: anchor.raw,
+            },
+          ];
+          const bondReason =
+            anchor.single !== undefined
+              ? `${reason};reconciled_total:/pages/${page}/lines/${i}`
+              : reason;
+          if (closing > 0) {
+            oclHasShortBond = true;
+            facts.push({
+              id: `${options.sourceId}:${anchor.page}:${anchor.lineIndex}:shortBondsPayable:0`,
+              field: "shortBondsPayable",
+              entity: document.entity,
+              year,
+              period: { start: `${year}-12-31`, end: `${year}-12-31` },
+              publishedAt: document.publishedAt,
+              basis: options.basis,
+              unit: "CNY",
+              unitScale: scale,
+              state: "observed",
+              value: closing,
+              evidence: bondEvidence,
+              reason: bondReason,
+            });
+          } else if (resolvedAll) {
+            oclHasShortBond = false;
+            facts.push({
+              id: `${options.sourceId}:${anchor.page}:${anchor.lineIndex}:shortBondsPayable:0`,
+              field: "shortBondsPayable",
+              entity: document.entity,
+              year,
+              period: { start: `${year}-12-31`, end: `${year}-12-31` },
+              publishedAt: document.publishedAt,
+              basis: options.basis,
+              unit: "CNY",
+              unitScale: scale,
+              state: "observed",
+              value: 0,
+              evidence: bondEvidence,
+              reason: bondReason,
+            });
+          }
+          if (anchor.opening !== undefined && anchor.opening > 0) {
+            facts.push({
+              id: `${options.sourceId}:${anchor.page}:${anchor.lineIndex}:shortBondsPayable:1`,
+              field: "shortBondsPayable",
+              entity: document.entity,
+              year: year - 1,
+              period: { start: `${year - 1}-12-31`, end: `${year - 1}-12-31` },
+              publishedAt: document.publishedAt,
+              basis: options.basis,
+              unit: "CNY",
+              unitScale: scale,
+              state: "observed",
+              value: anchor.opening,
+              evidence: bondEvidence,
+              reason: bondReason,
+            });
+          }
+        }
+        oclTableDone = true;
+        columns = false;
+      } else if (label === "合计") {
+        consumed = true;
+      }
     }
   return facts;
 }
@@ -1898,7 +2100,7 @@ export function parseCnDisclosureFacts(
         continue;
       }
       // Numeric notes must not become a data column. Only an explicit Chinese note is removed.
-      const explicitNote = /[一二三四五六七八九十]+[（(]\d+[）)]$/;
+      const explicitNote = /[一二三四五六七八九十]+(?:[（(]\d+[）)]|[、.]\d+)$/;
       const hasExplicitNote = explicitNote.test(compact(values[1]));
       if (table.hasNotes && !hasExplicitNote && /^[1-9]\d*$/.test(values[2])) {
         pendingLabel = "";
